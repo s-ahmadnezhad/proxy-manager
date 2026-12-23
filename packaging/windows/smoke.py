@@ -4,6 +4,9 @@ import socket
 import subprocess
 import sys
 import threading
+import tempfile
+from unittest.mock import patch
+import gmail
 from pathlib import Path
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -16,6 +19,14 @@ window.show()
 app.processEvents()
 assert window.isVisible() and not window.windowIcon().isNull()
 window.close()
+
+with tempfile.TemporaryDirectory() as temp, patch.object(gmail, "data_root", return_value=Path(temp)):
+    for address, proxy in [("work@example.com", True), ("home@example.com", False)]:
+        cmd = gmail.command(address, proxy, "127.0.0.1", 10808)
+        assert ("--proxy-server=socks5://127.0.0.1:10808" if proxy else "--no-proxy-server") in cmd
+        gmail.remember(address, proxy)
+    assert gmail.accounts() == {"work@example.com": 1, "home@example.com": 0}
+    assert gmail.profile("work@example.com") != gmail.profile("home@example.com")
 
 
 def accept_test_connection(server):

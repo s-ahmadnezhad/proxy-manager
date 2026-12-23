@@ -15,3 +15,7 @@ Install python-pyside6, sing-box, curl and desktop-file-utils, then run `./launc
 ## Windows installer build
 
 The NSIS build script runs on Linux. Place the archives named in `packaging/windows/build.py` in a cache directory, plus Microsoft's x64 Visual C++ redistributable named `vc_redist.x64.exe`. Use the CPython embeddable distribution, PyPI Windows wheels, SagerNet sing-box release, official Wintun release and Microsoft redistributable. Run `python packaging/windows/build.py CACHE` with NSIS 3 on PATH. The installer is written to `dist/`. The third-party components keep their upstream licenses.
+
+## Gmail accounts
+
+Click **Open an account…**, enter the email, choose whether to use the local proxy and click **Open Gmail**. Sign in to that account in its new Chrome window. Open the account from Proxy Manager on future visits. Its cookies stay in a dedicated local Chrome data folder. Close its windows before switching its connection. Leave Chrome unchecked in Applications for mixed direct and proxied accounts. This browser setting works independently of the application's TUN power button. Switching Google accounts inside a single Chrome window keeps that window's route.

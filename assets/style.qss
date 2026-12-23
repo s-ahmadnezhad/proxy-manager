@@ -19,3 +19,5 @@ QCheckBox { spacing: 7px; }
 QToolTip { color: white; background: #233346; }
 QPushButton:disabled { color: #97a5b1; background: #232d38; }
 QTextEdit { background: #19212c; }
+QDialog { background: #10151d; }
+QComboBox, QComboBox QAbstractItemView { background: #202c39; color: #e2e8f0; padding: 5px; }

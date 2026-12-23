@@ -1,13 +1,17 @@
 import json
 import os
 import socket
+import sqlite3
+import subprocess
+
+import gmail
 import sys
 import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (QCheckBox, QFrame, QApplication, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QApplication, QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMessageBox, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
@@ -102,6 +106,14 @@ class ProxyManager(QMainWindow):
         self.speed_result.hide()
         connection.addWidget(self.speed_result)
 
+        accounts_row = QHBoxLayout()
+        accounts_title = QLabel("Gmail accounts")
+        accounts_title.setObjectName("section")
+        accounts_row.addWidget(accounts_title)
+        accounts_row.addStretch()
+        accounts_row.addWidget(self.button("Open an account…", self.open_account))
+        layout.addLayout(accounts_row)
+
         apps = card()
         layout.setStretchFactor(apps.parentWidget(), 1)
         row = QHBoxLayout()
@@ -159,6 +171,51 @@ class ProxyManager(QMainWindow):
             self.stop()
         else:
             self.apply(start=True)
+
+    def open_account(self):
+        try:
+            saved = gmail.accounts()
+        except (OSError, sqlite3.Error) as error:
+            self.error("Could not load Gmail accounts", "Check access to your application data folder.", error)
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Gmail accounts")
+        dialog.setMinimumWidth(410)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Choose an email or enter a new one"))
+        email = QComboBox()
+        email.setEditable(True)
+        email.addItems(saved)
+        email.lineEdit().setPlaceholderText("name@gmail.com")
+        layout.addWidget(email)
+        proxy = QCheckBox("Use the local proxy for this account")
+        email.currentTextChanged.connect(lambda value: proxy.setChecked(bool(saved.get(value.strip().casefold(), True))))
+        proxy.setChecked(bool(saved.get(email.currentText(), True)))
+        layout.addWidget(proxy)
+        note = QLabel("Sign in with this email the first time. Every tab opened in its Chrome window uses the same connection. Keep v2rayN connected for proxied accounts.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        def launch():
+            address = email.currentText().strip().casefold()
+            try:
+                use_proxy = proxy.isChecked()
+                args = gmail.command(address, use_proxy, self.host.text(), self.port.value())
+                if not use_proxy and routing.state() == "active":
+                    settings = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+                    if any(gmail.is_browser(p) and enabled for p, enabled in settings.get("apps", {}).items()):
+                        raise ValueError("Uncheck Chrome in Applications and click Save selection before opening a direct account.")
+                if use_proxy:
+                    self.verify()
+                gmail.remember(address, use_proxy)
+                subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                QMessageBox.warning(dialog, "Could not open Gmail", str(error))
+                return
+            dialog.accept()
+
+        layout.addWidget(self.button("Open Gmail", launch))
+        dialog.exec()
 
     def test_speed(self):
         host = self.host.text().strip()
@@ -280,6 +337,14 @@ class ProxyManager(QMainWindow):
     def apply(self, checked=False, *, start=False):
         host, port = self.host.text().strip(), self.port.value()
         paths = sorted(p for p, item in self.items.items() if item.checkState() == CHECKED)
+        if any(gmail.is_browser(p) for p in paths):
+            try:
+                if any(not proxied for proxied in gmail.accounts().values()):
+                    self.feedback.setText("Uncheck Chrome to keep your direct Gmail accounts direct. Use Open an account to change their connection.")
+                    return
+            except (OSError, sqlite3.Error) as error:
+                self.error("Could not read Gmail settings", "Check the account data folder.", error)
+                return
         if start and not paths:
             self.feedback.setText("Select at least one application to turn routing on.")
             return

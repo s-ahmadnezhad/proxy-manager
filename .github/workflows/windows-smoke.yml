@@ -13,7 +13,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v1.0.0 --pattern Proxy-Manager-Setup-x64.exe
+          gh release download v1.1.0 --pattern Proxy-Manager-Setup-x64.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $process = Start-Process .\Proxy-Manager-Setup-x64.exe -ArgumentList /S -PassThru -Wait
           exit $process.ExitCode
