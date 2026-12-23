@@ -1,6 +1,8 @@
 # Proxy Manager
 
-Choose which desktop programs use a local SOCKS5 proxy. Keep v2rayN connected with its TUN disabled and the system proxy cleared. Select applications, then turn routing on. New connections from other applications use the direct outbound.
+Choose which desktop programs use a local SOCKS5 proxy. Keep your proxy client connected with its TUN disabled and the system proxy cleared. Select applications, then turn routing on. New connections from other applications use the direct outbound.
+
+**Auto-detect local SOCKS5** checks the saved loopback address first, then common proxy ports and local listeners owned by recognized proxy clients. **Detect now** lists verified endpoints. Choose one and save to update active rules. Editing the host or port switches to manual mode. VPNs that expose only a tunnel need a local SOCKS5 endpoint for this feature.
 
 ## Windows 10/11 x64
 

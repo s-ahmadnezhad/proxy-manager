@@ -7,6 +7,7 @@ import threading
 import tempfile
 from unittest.mock import patch
 import chrome_profiles as chrome
+import discovery
 from pathlib import Path
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -50,6 +51,8 @@ with socket.socket() as listener:
     listener.settimeout(20)
     server = threading.Thread(target=accept_test_connection, args=(listener,), daemon=True)
     server.start()
+    with patch.object(discovery, "listeners", return_value=[("127.0.0.1", listener.getsockname()[1], "xray.exe")]), patch.object(discovery, "available", return_value=True):
+        assert listener.getsockname() in discovery.find()
     try:
         routing.apply("127.0.0.1", listener.getsockname()[1], [str(Path(sys.executable).resolve())])
         assert routing.state() == "active"

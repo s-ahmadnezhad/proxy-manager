@@ -1,6 +1,6 @@
 import json
 import os
-import socket
+import discovery
 import chrome_profiles as chrome
 import sys
 import tempfile
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (QCheckBox, QFrame, QApplication, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QInputDialog, QFrame, QApplication, QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMessageBox, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
@@ -75,6 +75,7 @@ class ProxyManager(QMainWindow):
             self.port = QSpinBox()
             self.port.setRange(1, 65535)
             self.port.setValue(10808)
+            settings = {}
             selected = set()
             self.saved_profiles = set()
 
@@ -82,7 +83,7 @@ class ProxyManager(QMainWindow):
         heading = QLabel("Local proxy")
         heading.setObjectName("section")
         connection.addWidget(heading)
-        note = QLabel("Keep v2rayN connected with TUN off and the system proxy cleared.")
+        note = QLabel("Connect a SOCKS5 or mixed proxy client. Disable its TUN and system proxy.")
         note.setObjectName("muted")
         note.setWordWrap(True)
         connection.addWidget(note)
@@ -100,6 +101,15 @@ class ProxyManager(QMainWindow):
         self.speed.finished.connect(self.speed_finished)
         self.speed.errorOccurred.connect(self.speed_error)
         connection.addLayout(endpoint)
+        detection = QHBoxLayout()
+        self.auto = QCheckBox("Auto-detect local SOCKS5")
+        self.auto.setChecked(settings.get("auto_detect", self.host.text() in ("127.0.0.1", "localhost", "::1")))
+        self.host.textEdited.connect(lambda: self.auto.setChecked(False))
+        self.port.valueChanged.connect(lambda: self.auto.setChecked(False))
+        detection.addWidget(self.auto)
+        detection.addStretch()
+        detection.addWidget(self.button("Detect now", lambda: self.detect(prompt=True)))
+        connection.addLayout(detection)
         self.speed_result = QLabel()
         self.speed_result.setWordWrap(True)
         self.speed_result.hide()
@@ -160,6 +170,8 @@ class ProxyManager(QMainWindow):
         self.discovery = QTimer(self)
         self.discovery.timeout.connect(self.refresh)
         self.discovery.start(30000)
+        if self.auto.isChecked():
+            QTimer.singleShot(100, self.detect)
 
     def toggle_power(self):
         if self.running:
@@ -168,6 +180,8 @@ class ProxyManager(QMainWindow):
             self.apply(start=True)
 
     def test_speed(self):
+        if self.auto.isChecked() and not self.detect():
+            return
         host = self.host.text().strip()
         if not host or any(c in host for c in "/?#@"):
             self.error("Invalid proxy host", "Enter a hostname or IP address.", host)
@@ -298,21 +312,45 @@ class ProxyManager(QMainWindow):
             else:
                 QMessageBox.warning(self, "Unsupported file", "Select the native executable used by the application.")
 
+    def detect(self, prompt=False):
+        if not prompt and not self.auto.isChecked():
+            return False
+        current = (self.host.text().strip(), self.port.value())
+        if not prompt and current[0] in ("localhost", "127.0.0.1", "::1") and discovery.available(current):
+            self.feedback.setText(f"SOCKS5 available at {current[0]}:{current[1]}")
+            return True
+        found = discovery.find()
+        if not found:
+            self.feedback.setText("No local SOCKS5 found. Connect a proxy client or enter its port.")
+            return False
+        choices = {f"{name or 'SOCKS5'}  ·  {host}  ·  port {port}": (host, port)
+                   for (host, port), name in found.items()}
+        if len(choices) > 1:
+            label, ok = QInputDialog.getItem(self, "Local proxies", "Choose a SOCKS5 endpoint", list(choices), 0, False)
+            if not ok:
+                return False
+            host, port = choices[label]
+        else:
+            host, port = next(iter(found))
+        self.host.setText(host)
+        self.port.setValue(port)
+        self.auto.setChecked(True)
+        self.feedback.setText(f"Found {host}:{port}. Save selection to apply.")
+        return True
+
     def verify(self):
-        if not self.host.text().strip():
-            raise ValueError("Enter the proxy host.")
-        with socket.create_connection((self.host.text().strip(), self.port.value()), timeout=3) as sock:
-            sock.sendall(b"\x05\x01\x00")
-            with sock.makefile("rb") as stream:
-                if stream.read(2) != b"\x05\x00":
-                    raise ValueError("Expected a SOCKS5 listener without authentication.")
+        if self.auto.isChecked():
+            if not self.detect():
+                raise ValueError("Select an available local SOCKS5 proxy or enter its address manually.")
+        else:
+            discovery.verify(self.host.text().strip(), self.port.value())
 
     def test(self):
         try:
             self.verify()
             self.feedback.setText("SOCKS5 connection successful.")
         except (ValueError, OSError) as error:
-            self.error("Could not connect to the proxy", "Check that v2rayN is running and verify the SOCKS5 host and port.", error)
+            self.error("Could not connect to the proxy", "Connect your proxy client and check its SOCKS5 port.", error)
 
     def apply(self, checked=False, *, start=False):
         host, port = self.host.text().strip(), self.port.value()
@@ -328,8 +366,9 @@ class ProxyManager(QMainWindow):
             if (paths or profiles) and (start or self.running):
                 try:
                     self.verify()
+                    host, port = self.host.text().strip(), self.port.value()
                 except (ValueError, OSError) as error:
-                    self.error("Could not connect to the proxy", "Check the local host and port shown in v2rayN.", error)
+                    self.error("Could not connect to the proxy", "Check the local SOCKS5 or mixed port in your proxy client.", error)
                     return
             if start or self.running:
                 commit = chrome.prepare(profiles, host, port)
@@ -343,7 +382,7 @@ class ProxyManager(QMainWindow):
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile("w", dir=CONFIG.parent, delete=False) as out:
-                json.dump({"host": host, "port": port, "apps": dict.fromkeys(paths, True), "chrome_profiles": profiles}, out, indent=2)
+                json.dump({"auto_detect": self.auto.isChecked(), "host": host, "port": port, "apps": dict.fromkeys(paths, True), "chrome_profiles": profiles}, out, indent=2)
             os.replace(out.name, CONFIG)
         except (ValueError, OSError) as error:
             self.error("Could not save your selection", "Check write access to the config directory.", error)
