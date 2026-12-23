@@ -1,4 +1,5 @@
 """Launch isolated Chrome sessions for user-labelled Gmail accounts."""
+from contextlib import closing
 import hashlib
 import os
 import re
@@ -18,14 +19,14 @@ def accounts():
     db = data_root() / "accounts.sqlite"
     if not db.exists():
         return {}
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn:
         return dict(conn.execute("SELECT email, proxy FROM accounts ORDER BY email"))
 
 
 def remember(email, proxy):
     root = data_root()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with sqlite3.connect(root / "accounts.sqlite") as conn:
+    with closing(sqlite3.connect(root / "accounts.sqlite")) as conn, conn:
         conn.execute("CREATE TABLE IF NOT EXISTS accounts (email TEXT PRIMARY KEY, proxy INTEGER NOT NULL)")
         conn.execute("INSERT OR REPLACE INTO accounts VALUES (?, ?)", (email, int(proxy)))
 
