@@ -6,7 +6,7 @@ import sys
 import threading
 import tempfile
 from unittest.mock import patch
-import gmail
+import chrome_profiles as chrome
 from pathlib import Path
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -20,13 +20,16 @@ app.processEvents()
 assert window.isVisible() and not window.windowIcon().isNull()
 window.close()
 
-with tempfile.TemporaryDirectory() as temp, patch.object(gmail, "data_root", return_value=Path(temp)):
-    for address, proxy in [("work@example.com", True), ("home@example.com", False)]:
-        cmd = gmail.command(address, proxy, "127.0.0.1", 10808)
-        assert ("--proxy-server=socks5://127.0.0.1:10808" if proxy else "--no-proxy-server") in cmd
-        gmail.remember(address, proxy)
-    assert gmail.accounts() == {"work@example.com": 1, "home@example.com": 0}
-    assert gmail.profile("work@example.com") != gmail.profile("home@example.com")
+with tempfile.TemporaryDirectory() as temp, patch.object(chrome, "root", return_value=Path(temp)), patch.object(chrome, "require_closed"):
+    chrome.write_json(Path(temp) / "Local State", {"profile": {"info_cache": {"Default": {}, "Profile 1": {}}}})
+    for key in ("Default", "Profile 1"):
+        (Path(temp) / key).mkdir()
+        chrome.write_json(Path(temp) / key / "Preferences", {"test": 1})
+    chrome.prepare(["Default"], "127.0.0.1", 10808)()
+    assert "Default" in chrome.managed()
+    assert "proxy" not in (Path(temp) / "Profile 1/Preferences").read_text()
+    chrome.prepare([], "", 0)()
+    assert not chrome.managed()
 
 
 def accept_test_connection(server):

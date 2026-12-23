@@ -38,7 +38,7 @@ def build(cache, compiler, stage):
                 archive.extractall(app / "runtime")
     (app / "runtime/python312._pth").write_text("python312.zip\n.\n../src\n", encoding="ascii")
     (app / "src").mkdir()
-    for name in ("main.py", "gmail.py", "windows_routing.py"):
+    for name in ("main.py", "chrome_profiles.py", "windows_routing.py"):
         shutil.copy2(ROOT / "src" / name, app / "src")
     shutil.copytree(ROOT / "assets", app / "assets")
     shutil.copy2(cache / "vc_redist.x64.exe", stage)

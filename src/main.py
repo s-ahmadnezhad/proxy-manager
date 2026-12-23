@@ -1,17 +1,14 @@
 import json
 import os
 import socket
-import sqlite3
-import subprocess
-
-import gmail
+import chrome_profiles as chrome
 import sys
 import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QApplication, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QApplication, QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMessageBox, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
@@ -69,6 +66,7 @@ class ProxyManager(QMainWindow):
             self.port = QSpinBox()
             self.port.setRange(1, 65535)
             self.port.setValue(int(settings.get("port", 10808)))
+            self.saved_profiles = set(settings.get("chrome_profiles", []))
             selected = {str(Path(routing.LEGACY.get(key, key)).resolve())
                         for key, enabled in settings.get("apps", {}).items() if enabled}
         except (ValueError, TypeError, AttributeError, OSError) as error:
@@ -78,6 +76,7 @@ class ProxyManager(QMainWindow):
             self.port.setRange(1, 65535)
             self.port.setValue(10808)
             selected = set()
+            self.saved_profiles = set()
 
         connection = card()
         heading = QLabel("Local proxy")
@@ -106,14 +105,6 @@ class ProxyManager(QMainWindow):
         self.speed_result.hide()
         connection.addWidget(self.speed_result)
 
-        accounts_row = QHBoxLayout()
-        accounts_title = QLabel("Gmail accounts")
-        accounts_title.setObjectName("section")
-        accounts_row.addWidget(accounts_title)
-        accounts_row.addStretch()
-        accounts_row.addWidget(self.button("Open an account…", self.open_account))
-        layout.addLayout(accounts_row)
-
         apps = card()
         layout.setStretchFactor(apps.parentWidget(), 1)
         row = QHBoxLayout()
@@ -135,6 +126,9 @@ class ProxyManager(QMainWindow):
         self.only_selected = QCheckBox("Selected only")
         search.addWidget(self.only_selected)
         apps.addLayout(search)
+        hint = QLabel("Search Chrome or an email. Exit Chrome before changing profile routing.")
+        hint.setObjectName("muted")
+        apps.addWidget(hint)
         self.apps = QListWidget()
         self.apps.setAlternatingRowColors(True)
         self.apps.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
@@ -142,12 +136,13 @@ class ProxyManager(QMainWindow):
         self.empty = QLabel("No matching applications.")
         apps.addWidget(self.empty)
         self.items = {}
+        self.profile_items = {}
         self.refresh()
         for path in selected:
             self.add(path).setCheckState(CHECKED)
         self.filter.textChanged.connect(self.filter_list)
         self.only_selected.toggled.connect(self.filter_list)
-        self.apps.itemChanged.connect(self.filter_list)
+        self.apps.itemChanged.connect(self.selection_changed)
         self.filter_list()
 
         actions = QHBoxLayout()
@@ -171,51 +166,6 @@ class ProxyManager(QMainWindow):
             self.stop()
         else:
             self.apply(start=True)
-
-    def open_account(self):
-        try:
-            saved = gmail.accounts()
-        except (OSError, sqlite3.Error) as error:
-            self.error("Could not load Gmail accounts", "Check access to your application data folder.", error)
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Gmail accounts")
-        dialog.setMinimumWidth(410)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("Choose an email or enter a new one"))
-        email = QComboBox()
-        email.setEditable(True)
-        email.addItems(saved)
-        email.lineEdit().setPlaceholderText("name@gmail.com")
-        layout.addWidget(email)
-        proxy = QCheckBox("Use the local proxy for this account")
-        email.currentTextChanged.connect(lambda value: proxy.setChecked(bool(saved.get(value.strip().casefold(), True))))
-        proxy.setChecked(bool(saved.get(email.currentText(), True)))
-        layout.addWidget(proxy)
-        note = QLabel("Sign in with this email the first time. Every tab opened in its Chrome window uses the same connection. Keep v2rayN connected for proxied accounts.")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-
-        def launch():
-            address = email.currentText().strip().casefold()
-            try:
-                use_proxy = proxy.isChecked()
-                args = gmail.command(address, use_proxy, self.host.text(), self.port.value())
-                if not use_proxy and routing.state() == "active":
-                    settings = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
-                    if any(gmail.is_browser(p) and enabled for p, enabled in settings.get("apps", {}).items()):
-                        raise ValueError("Uncheck Chrome in Applications and click Save selection before opening a direct account.")
-                if use_proxy:
-                    self.verify()
-                gmail.remember(address, use_proxy)
-                subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except (OSError, ValueError, sqlite3.Error) as error:
-                QMessageBox.warning(dialog, "Could not open Gmail", str(error))
-                return
-            dialog.accept()
-
-        layout.addWidget(self.button("Open Gmail", launch))
-        dialog.exec()
 
     def test_speed(self):
         host = self.host.text().strip()
@@ -284,20 +234,50 @@ class ProxyManager(QMainWindow):
             self.items[path] = item
         return self.items[path]
 
+    def selection_changed(self, item):
+        key = item.data(PATH)
+        if item.checkState() == CHECKED and key:
+            if key.startswith("profile:"):
+                for path, row in self.items.items():
+                    if chrome.is_chrome(path):
+                        row.setCheckState(Qt.CheckState.Unchecked)
+            elif chrome.is_chrome(key):
+                for row in self.profile_items.values():
+                    row.setCheckState(Qt.CheckState.Unchecked)
+        self.filter_list()
+
     def refresh(self):
+        try:
+            profiles = chrome.profiles()
+        except (OSError, ValueError, KeyError, TypeError):
+            profiles = None
+        if profiles is not None:
+            self.apps.blockSignals(True)
+            for key in self.profile_items.keys() - profiles.keys():
+                self.apps.takeItem(self.apps.row(self.profile_items.pop(key)))
+            for key, (name, email) in profiles.items():
+                if key not in self.profile_items:
+                    row = QListWidgetItem(self.apps)
+                    row.setData(PATH, "profile:" + key)
+                    row.setCheckState(CHECKED if key in self.saved_profiles else Qt.CheckState.Unchecked)
+                    self.profile_items[key] = row
+                row = self.profile_items[key]
+                row.setText(f"Google Chrome  ·  {name}  ({key})\n{email}")
+                row.setToolTip("Exit Chrome before changing this profile. Open it normally after saving.")
+            self.apps.blockSignals(False)
         discovered = routing.applications()
         for path in list(self.items):
             if path not in discovered and not Path(path).exists() and self.items[path].checkState() != CHECKED:
                 self.apps.takeItem(self.apps.row(self.items.pop(path)))
         for path, name in discovered.items():
-            self.add(path, name)
+            self.add(path, "Google Chrome  ·  All profiles" if chrome.is_chrome(path) else name)
         self.apps.sortItems()
         self.filter_list()
 
     def filter_list(self):
         selected = 0
         visible = 0
-        for item in self.items.values():
+        for item in [*self.items.values(), *self.profile_items.values()]:
             checked = item.checkState() == CHECKED
             selected += checked
             show = (checked or not self.only_selected.isChecked()) and self.filter.text().casefold() in item.text().casefold()
@@ -337,53 +317,56 @@ class ProxyManager(QMainWindow):
     def apply(self, checked=False, *, start=False):
         host, port = self.host.text().strip(), self.port.value()
         paths = sorted(p for p, item in self.items.items() if item.checkState() == CHECKED)
-        if any(gmail.is_browser(p) for p in paths):
-            try:
-                if any(not proxied for proxied in gmail.accounts().values()):
-                    self.feedback.setText("Uncheck Chrome to keep your direct Gmail accounts direct. Use Open an account to change their connection.")
-                    return
-            except (OSError, sqlite3.Error) as error:
-                self.error("Could not read Gmail settings", "Check the account data folder.", error)
-                return
-        if start and not paths:
+        profiles = sorted(key for key, row in self.profile_items.items() if row.checkState() == CHECKED)
+        if profiles and any(chrome.is_chrome(path) for path in paths):
+            self.feedback.setText("Choose individual Chrome profiles or All profiles.")
+            return
+        if start and not paths and not profiles:
             self.feedback.setText("Select at least one application to turn routing on.")
             return
         try:
-            if paths and (start or self.running):
+            if (paths or profiles) and (start or self.running):
                 try:
                     self.verify()
                 except (ValueError, OSError) as error:
                     self.error("Could not connect to the proxy", "Check the local host and port shown in v2rayN.", error)
                     return
             if start or self.running:
-                routing.apply(host, port, paths)
+                commit = chrome.prepare(profiles, host, port)
+                if paths or routing.state() == "active":
+                    routing.apply(host, port, paths)
+                commit()
         except (ValueError, OSError) as error:
-            self.error("Could not start routing", "Open Details to see the service error.", error)
+            self.error("Could not apply routing", str(error), error)
             self.update_status()
             return
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile("w", dir=CONFIG.parent, delete=False) as out:
-                json.dump({"host": host, "port": port, "apps": dict.fromkeys(paths, True)}, out, indent=2)
+                json.dump({"host": host, "port": port, "apps": dict.fromkeys(paths, True), "chrome_profiles": profiles}, out, indent=2)
             os.replace(out.name, CONFIG)
         except (ValueError, OSError) as error:
             self.error("Could not save your selection", "Check write access to the config directory.", error)
         else:
-            self.feedback.setText("Selection saved.")
+            self.saved_profiles = set(profiles)
+            self.feedback.setText("Selection saved." if self.running or start else "Saved. Turn routing on to connect.")
         self.update_status()
         QTimer.singleShot(1500, self.update_status)
 
     def stop(self):
         try:
-            routing.stop()
+            commit = chrome.prepare([], "", 0)
+            if routing.state() == "active":
+                routing.stop()
+            commit()
             self.feedback.setText("Routing stopped.")
         except (ValueError, OSError) as error:
-            self.error("Could not stop routing", "Open Details to see the system error.", error)
+            self.error("Could not stop routing", str(error), error)
         self.update_status()
 
     def update_status(self):
         try:
-            state = routing.state()
+            state = "active" if chrome.managed() else routing.state()
             labels = {"active": "Routing on", "inactive": "Routing off", "failed": "Service failed",
                       "activating": "Starting…", "deactivating": "Stopping…"}
             self.status.setText(labels.get(state, state))
