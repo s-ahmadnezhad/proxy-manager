@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Proxy Manager
+Comment=Choose which applications connect through v2rayN
+Exec=proxy-manager
+Icon=proxy-manager
+Terminal=false
+Categories=Network;
+Keywords=proxy;v2ray;network;
